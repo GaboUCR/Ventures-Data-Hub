@@ -1,1 +1,2 @@
 1. implement a secure payment with stripe
+2. Utilize zookeeper

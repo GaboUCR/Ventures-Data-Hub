@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+stripe
+python-dotenv
+sqlalchemy
+psycopg2-binary
+python-jose[cryptography]
+passlib[bcrypt]
+email-validator
+celery[redis]==5.4.0
+gevent==24.2.1

@@ -1,4 +1,0 @@
-fastapi
-uvicorn[standard]
-stripe
-python-dotenv
