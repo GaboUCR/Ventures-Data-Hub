@@ -1,0 +1,89 @@
+---
+- name: Prepare and join K3s servers sequentially
+  hosts: k3s
+  become: true
+  serial: 1
+  vars:
+    k3s_version: "{{ lookup('env', 'K3S_VERSION') }}"
+    k3s_token: "{{ lookup('env', 'K3S_TOKEN') }}"
+    k3s_api_endpoint: "{{ lookup('env', 'K3S_API_ENDPOINT') }}"
+    k3s_backup_bucket: "{{ lookup('env', 'K3S_BACKUP_BUCKET') }}"
+    k3s_backup_region: "{{ lookup('env', 'K3S_BACKUP_REGION') | default('us-east-1', true) }}"
+  pre_tasks:
+    - name: Check required settings
+      ansible.builtin.assert:
+        that:
+          - groups['k3s'] | length == 3
+          - k3s_version is match('^v[0-9]+\\.[0-9]+\\.[0-9]+\\+k3s[0-9]+$')
+          - k3s_token | length >= 32
+          - k3s_api_endpoint | length > 0
+          - k3s_backup_bucket | length > 0
+        fail_msg: Set K3S_VERSION, K3S_TOKEN, K3S_API_ENDPOINT and K3S_BACKUP_BUCKET; inventory must contain three servers.
+      no_log: true
+    - name: Wait for cloud-init to finish
+      ansible.builtin.command: cloud-init status --wait
+      changed_when: false
+  tasks:
+    - name: Create K3s configuration directory
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: '0700'
+    - name: Install K3s binary with release checksum
+      ansible.builtin.get_url:
+        url: "https://github.com/k3s-io/k3s/releases/download/{{ k3s_version }}/k3s"
+        dest: /usr/local/bin/k3s
+        mode: '0755'
+        checksum: "sha256:https://github.com/k3s-io/k3s/releases/download/{{ k3s_version }}/sha256sum-amd64.txt"
+      notify: Restart k3s
+    - name: Write private K3s configuration
+      ansible.builtin.template:
+        src: templates/k3s-config.yml.j2
+        dest: /etc/rancher/k3s/config.yaml
+        mode: '0600'
+      no_log: true
+      notify: Restart k3s
+    - name: Install systemd service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/k3s.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=K3s Kubernetes
+          Wants=network-online.target
+          After=network-online.target
+          [Service]
+          Type=notify
+          ExecStart=/usr/local/bin/k3s server
+          Restart=always
+          RestartSec=5s
+          Delegate=yes
+          KillMode=process
+          LimitNOFILE=1048576
+          LimitNPROC=infinity
+          LimitCORE=infinity
+          TasksMax=infinity
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart k3s
+    - name: Enable and start K3s
+      ansible.builtin.systemd:
+        name: k3s
+        daemon_reload: true
+        enabled: true
+        state: started
+    - name: Apply changes before verifying this node
+      ansible.builtin.meta: flush_handlers
+    - name: Wait for local K3s API
+      ansible.builtin.command: /usr/local/bin/k3s kubectl get --raw=/readyz
+      register: api_ready
+      changed_when: false
+      retries: 30
+      delay: 10
+      until: api_ready.rc == 0
+  handlers:
+    - name: Restart k3s
+      ansible.builtin.systemd:
+        name: k3s
+        daemon_reload: true
+        state: restarted
